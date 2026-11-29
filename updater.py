@@ -32,6 +32,7 @@
 import os
 import sys
 import json
+import re
 import time
 import shutil
 import shlex
@@ -48,6 +49,12 @@ import urllib.error
 # ============================================================
 # 版本与仓库常量
 # ============================================================
+# logger 必须定义在 _load_version() 之前：该函数在模块导入期就会被调用，
+# 其 except 分支引用 logger，原先赋值写在函数后面，VERSION 读取异常时
+# 会抛 NameError 导致整个模块导入失败（自动更新 / API 端点 / 重置模式全挂）。
+logger = logging.getLogger(__name__)
+
+
 def _load_version():
     """从仓库根目录 VERSION 文件读取版本号（避免版本号写死在代码中）。
 
@@ -66,8 +73,6 @@ def _load_version():
 
 __version__ = _load_version()
 GITHUB_REPO = "diaoyunxi/eating-medication"
-
-logger = logging.getLogger(__name__)
 
 
 # ============================================================
@@ -378,19 +383,41 @@ def _verify_release_attestation(file_path, repo="diaoyunxi/eating-medication"):
 
 
 def _compare_versions(v1, v2):
-    """比较版本号，返回 1(v1>v2) / -1(v1<v2) / 0(相等)"""
-    parts1 = v1.lstrip('v').split('.')
-    parts2 = v2.lstrip('v').split('.')
+    """比较版本号，返回 1(v1>v2) / -1(v1<v2) / 0(相等)。
+
+    支持 v/V 前缀（只去掉一个）、数字段后带预发布后缀（-rc1 / -beta 等）、
+    以及长度不同的版本号。完全非法的版本号维持既有语义：返回 0（不判定更新）。
+    """
+    def _strip_v(s):
+        s = str(s or "")
+        # 只去掉一个前缀字符；原实现 lstrip('v') 会把 'vv1.5.0' 静默改成 '1.5.0'
+        return s[1:] if s[:1] in ("v", "V") else s
+
+    def _parse_part(p):
+        m = re.match(r"^(\d+)(.*)$", p)
+        if not m:
+            return None
+        return int(m.group(1)), m.group(2)
+
+    parts1 = _strip_v(v1).split(".")
+    parts2 = _strip_v(v2).split(".")
     for i in range(max(len(parts1), len(parts2))):
-        try:
-            a = int(parts1[i]) if i < len(parts1) else 0
-            b = int(parts2[i]) if i < len(parts2) else 0
-            if a > b:
+        a = _parse_part(parts1[i]) if i < len(parts1) else (0, "")
+        b = _parse_part(parts2[i]) if i < len(parts2) else (0, "")
+        if a is None or b is None:
+            return 0  # 非法版本号：保持既有「不判定更新」语义
+        n1, s1 = a
+        n2, s2 = b
+        if n1 != n2:
+            return 1 if n1 > n2 else -1
+        # 数字相同：无后缀（正式版）> 有后缀（预发布版）
+        if s1 != s2:
+            if not s1:
                 return 1
-            if a < b:
+            if not s2:
                 return -1
-        except ValueError:
-            return 0
+            if s1 != s2:
+                return 1 if s1 > s2 else -1
     return 0
 
 

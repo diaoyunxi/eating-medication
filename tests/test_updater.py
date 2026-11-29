@@ -38,6 +38,51 @@ class TestCompareVersions(unittest.TestCase):
     def test_invalid_returns_zero(self):
         self.assertEqual(updater._compare_versions("abc", "1.0.0"), 0)
 
+    # ---- 本轮审查新增回归 ----
+    def test_prerelease_segment_is_not_treated_as_equal(self):
+        # 原实现遇到 '1-rc1' 直接 int() 失败并 return 0，标签回退拿到
+        # 2.44.1-rc1 时会漏掉可用更新。
+        self.assertEqual(updater._compare_versions("2.44.1-rc1", "2.44.0"), 1)
+        self.assertEqual(updater._compare_versions("v2.45.0-rc1", "2.44.0"), 1)
+
+    def test_release_is_greater_than_its_prerelease(self):
+        self.assertEqual(updater._compare_versions("2.44.0", "2.44.0-rc1"), 1)
+        self.assertEqual(updater._compare_versions("2.44.0-rc1", "2.44.0"), -1)
+
+    def test_only_one_v_prefix_is_stripped(self):
+        # lstrip('v') 会把非法写法静默当成合法版本；现在应判定为非法（返回 0）
+        self.assertEqual(updater._compare_versions("vv1.5.0", "1.4.9"), 0)
+        self.assertEqual(updater._compare_versions("V1.5.0", "1.4.9"), 1)
+
+
+class TestLoggerDefinedBeforeLoadVersion(unittest.TestCase):
+    """VERSION 读取异常时模块必须能正常导入，不能因 logger 未定义而崩溃。"""
+
+    def test_source_order(self):
+        src = (REPO_ROOT / "updater.py").read_text(encoding="utf-8").splitlines()
+        logger_line = next(i for i, l in enumerate(src, 1)
+                           if l.startswith("logger = logging.getLogger"))
+        call_line = next(i for i, l in enumerate(src, 1)
+                         if l.startswith("__version__ = _load_version()"))
+        self.assertLess(logger_line, call_line)
+
+    def test_corrupted_version_file_falls_back(self):
+        tmp = Path(tempfile.mkdtemp(prefix="upd_version_"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        __import__("shutil").copy2(REPO_ROOT / "updater.py", tmp / "updater.py")
+        __import__("shutil").copytree(REPO_ROOT / "common", tmp / "common",
+                                      ignore=__import__("shutil").ignore_patterns("__pycache__"))
+        (tmp / "VERSION").write_bytes(b"\xff\xfe\x00broken\n")
+        spec = importlib.util.spec_from_file_location("repo_updater_bad_version", tmp / "updater.py")
+        mod = importlib.util.module_from_spec(spec)
+        import sys
+        sys.path.insert(0, str(tmp))
+        try:
+            spec.loader.exec_module(mod)  # 修复前这里抛 NameError: logger is not defined
+        finally:
+            sys.path.remove(str(tmp))
+        self.assertEqual(mod.__version__, "0.0.0")
+
 
 class TestFindReleaseZip(unittest.TestCase):
     def test_find(self):
@@ -181,13 +226,13 @@ class TestVerifyReleaseAttestation(unittest.TestCase):
         updater.shutil.which = lambda x: "/usr/bin/gh" if x == "gh" else None
         try:
             updater._verify_release_attestation("/tmp/test.zip", repo="test/repo")
-            # 实现额外用 --signer-workflow 锁定签发方，防止其它仓库的合法 attestation 被冒用
-            self.assertEqual(
-                captured["args"],
-                ["gh", "attestation", "verify", "/tmp/test.zip", "--repo", "test/repo",
-                 "--signer-workflow",
-                 "github.com/diaoyunxi/eating-medication/.github/workflows/python-app.yml"],
-            )
+            # 实现已加入 --signer-workflow 限定签名工作流，断言需覆盖该参数，
+            # 否则测试会与「只信任本仓库发布工作流」的安全约束脱节。
+            self.assertEqual(captured["args"], [
+                "gh", "attestation", "verify", "/tmp/test.zip", "--repo", "test/repo",
+                "--signer-workflow",
+                "github.com/diaoyunxi/eating-medication/.github/workflows/python-app.yml",
+            ])
             self.assertTrue(captured["capture_output"])
             self.assertTrue(captured["text"])
             self.assertEqual(captured["timeout"], 60)
@@ -346,7 +391,7 @@ class TestLoadPostUpdateCmd(unittest.TestCase):
 
 
 class TestRunPostUpdateCmd(unittest.TestCase):
-    """测试 _run_post_update_cmd：更新成功后以参数列表（非 shell）执行 POST_UPDATE_CMD。"""
+    """测试 _run_post_update_cmd：更新成功后以参数列表（shell=False）执行 POST_UPDATE_CMD。"""
 
     def _call_with(self, cmd, mock_run):
         orig_cmd = updater._POST_UPDATE_CMD
@@ -368,7 +413,7 @@ class TestRunPostUpdateCmd(unittest.TestCase):
         self._call_with(None, fake_run)
         self.assertEqual(called["n"], 0)
 
-    def test_runs_command_with_cwd_and_shell(self):
+    def test_runs_command_with_cwd_without_shell(self):
         captured = {}
 
         class _Result:
@@ -379,7 +424,8 @@ class TestRunPostUpdateCmd(unittest.TestCase):
                               "timeout": k.get("timeout")})
             return _Result()
         self._call_with("python -m alembic upgrade head", fake_run)
-        # 契约：shlex 拆成参数列表 + 不开 shell，消除命令注入面 (CWE-78)
+        # 当前实现用 shlex.split 后的参数列表执行，且拒绝 shell 元字符；
+        # 旧断言还在要求「字符串命令 + shell=True」，与 CWE-78 加固后的代码相反。
         self.assertEqual(captured["cmd"], ["python", "-m", "alembic", "upgrade", "head"])
         self.assertFalse(captured["shell"])
         self.assertIsNotNone(captured["cwd"])
