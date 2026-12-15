@@ -4,7 +4,7 @@
 # Web 框架
 fastapi>=0.163.1
 uvicorn>=0.27.0
-starlette>=0.36.0
+starlette>=1.10.0
 
 # 数据库
 sqlalchemy>=2.0.0
