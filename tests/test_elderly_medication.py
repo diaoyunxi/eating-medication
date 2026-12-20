@@ -73,6 +73,37 @@ class TestMedicationManager(unittest.TestCase):
         mgr = self._new_mgr()
         self.assertFalse(mgr.consume("不存在", "一片"))
 
+    def test_re_register_increases_remaining_by_total_delta(self):
+        """补货重新登记总量时，剩余量按新增总量增加，但不抹掉已消耗记录。"""
+        mgr = self._new_mgr()
+        mgr.add_medication("布洛芬", total_quantity=10, dosage_per_use=2)
+        self.assertTrue(mgr.consume("布洛芬", "两片"))  # remaining=8
+        mgr.add_medication("布洛芬", total_quantity=20, dosage_per_use=2)
+        med = mgr.medications[0]
+        self.assertEqual(med["total"], 20)
+        self.assertEqual(med["remaining"], 18)
+        # 落盘后重新加载仍保持一致
+        mgr2 = medication.MedicationManager(data_path=mgr.data_path)
+        self.assertEqual(mgr2.medications[0]["remaining"], 18)
+
+    def test_re_register_same_total_keeps_remaining(self):
+        mgr = self._new_mgr()
+        mgr.add_medication("布洛芬", total_quantity=10, dosage_per_use=2)
+        mgr.consume("布洛芬", "两片")
+        mgr.add_medication("布洛芬", total_quantity=10, dosage_per_use=2)
+        self.assertEqual(mgr.medications[0]["remaining"], 8)
+
+    def test_re_register_lower_total_clamps_remaining(self):
+        """修正登记错误调低总量时，剩余量同步下调且不为负。"""
+        mgr = self._new_mgr()
+        mgr.add_medication("布洛芬", total_quantity=10, dosage_per_use=2)
+        mgr.consume("布洛芬", "两片")  # remaining=8
+        mgr.add_medication("布洛芬", total_quantity=5, dosage_per_use=2)
+        self.assertEqual(mgr.medications[0]["total"], 5)
+        self.assertEqual(mgr.medications[0]["remaining"], 3)
+        mgr.add_medication("布洛芬", total_quantity=1, dosage_per_use=2)
+        self.assertEqual(mgr.medications[0]["remaining"], 0)
+
     def test_load_roundtrip(self):
         mgr = self._new_mgr()
         mgr.add_medication("维C", total_quantity=20, dosage_per_use=1)
