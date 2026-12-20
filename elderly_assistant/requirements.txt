@@ -1,6 +1,6 @@
 # 依赖列表（版本已锁定为已验证的稳定版本）
 # 配置统一为扁平 .env（python-dotenv 读取），不再使用 pyyaml
-python-dotenv==1.2.3
+python-dotenv==1.2.4
 pyttsx3==2.90
 requests==2.34.2
 pinpong==0.6.2
