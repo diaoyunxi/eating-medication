@@ -9,7 +9,7 @@ sqlalchemy==2.0.36
 pydantic==2.14.3
 pydantic-settings==2.6.0
 # 安全修复：PYSEC-2026-2270
-python-dotenv>=1.2.2
+python-dotenv>=1.2.4
 # python-jose 提升至放开 pyasn1 上限的版本(>=3.5.0)，以允许下方 pyasn1>=0.6.4
 python-jose[cryptography]>=3.5.0
 # pyasn1 为 python-jose 的传递依赖，显式提升以修复安全漏洞
