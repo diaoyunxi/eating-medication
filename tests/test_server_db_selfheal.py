@@ -81,7 +81,15 @@ def sync_schema_with_models(engine, Base):
 class TestSyncSchemaSelfHeal(unittest.TestCase):
 
     def _build_env(self):
-        """构造一个最小模型：users 表（生产模型的子集）+ 一个无关表 items。"""
+        """构造一个最小模型：users 表（生产模型的子集）+ 一个无关表 items。
+
+        SQLAlchemy 2.x 的 ``Base.registry.mappers`` 只持有弱引用：模型类是在
+        本方法内定义的局部类，返回后若没有强引用，GC 一跑 mapper 就会从
+        registry 消失，``sync_schema_with_models`` 遍历到空列表、补列静默失效
+        （pytest 下因断言重写更早触发 GC，该用例稳定失败；unittest 直接跑则
+        取决于 GC 时机）。生产环境里模型类由 app 模块强引用，这里必须模拟
+        同样的生命周期，把类挂在测试实例上。
+        """
         Base = declarative_base()
 
         class User(Base):
@@ -96,7 +104,24 @@ class TestSyncSchemaSelfHeal(unittest.TestCase):
             id = Column(Integer, primary_key=True)
             name = Column(String(50))
 
+        self._models = (User, Item)
         return Base, User, Item
+
+    def test_adds_missing_column_after_gc(self):
+        """显式 GC 后 mapper 仍应在 registry 中，自愈逻辑不能静默空转。"""
+        import gc
+        Base, _, _ = self._build_env()
+        gc.collect()
+        engine = create_engine("sqlite:///:memory:")
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            conn.execute(text('CREATE TABLE users (id INTEGER PRIMARY KEY, username VARCHAR(50))'))
+            conn.execute(text('CREATE TABLE items (id INTEGER PRIMARY KEY, name VARCHAR(50))'))
+            conn.commit()
+        assert len(list(Base.registry.mappers)) == 2, "GC 不应让局部模型类的 mapper 消失"
+        assert sync_schema_with_models(engine, Base) >= 1
+        cols = {c["name"] for c in inspect(engine).get_columns("users")}
+        assert "notification_settings" in cols
 
     def test_adds_missing_column(self):
         Base, _, _ = self._build_env()
