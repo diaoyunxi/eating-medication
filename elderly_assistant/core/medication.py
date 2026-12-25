@@ -91,9 +91,17 @@ class MedicationManager:
             for med in self.medications:
                 if med.get('name') == name:
                     self.logger.warning(f"药品 {name} 已存在，将更新")
+                    # 重新登记总量通常意味着补货（或修正登记错误）：按总量变化
+                    # 同步调整剩余量，既不抹掉已消耗记录，也不让 remaining 与 total
+                    # 长期不一致（例如补到 20 片却仍显示只剩 8 片、反复触发低库存）。
+                    old_total = med.get('total', 0)
+                    remaining = med.get('remaining', old_total)
+                    delta = total_quantity - old_total
+                    med['remaining'] = max(0, min(total_quantity, remaining + delta))
                     med['total'] = total_quantity
                     med['dosage_per_use'] = dosage_per_use
                     med['reminder_days'] = reminder_days
+                    med['last_updated'] = datetime.now().isoformat()
                     self._save_unlocked()
                     return
 
